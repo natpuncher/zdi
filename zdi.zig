@@ -2,7 +2,7 @@ const std = @import("std");
 
 pub fn Registry(comptime container_types: anytype) type {
     const types = validatedContainerTypes(container_types);
-    const Containers = std.meta.Tuple(&types);
+    const Containers = @Tuple(&types);
 
     return struct {
         const Self = @This();
@@ -73,41 +73,42 @@ fn initializeComponent(
 ) !void {
     comptime var component_index: usize = 0;
     inline for (container_types, 0..) |container_type, container_index| {
-        const fields = @typeInfo(container_type).@"struct".fields;
-        inline for (fields) |field| {
+        const fields = @typeInfo(container_type).@"struct";
+        inline for (fields.field_names, fields.field_types, fields.field_attrs) |field_name, Field, attributes| {
             if (component_index == target_index) {
-                if (field.type == std.mem.Allocator) {
+                if (Field == std.mem.Allocator) {
                     @compileError(
-                        "zdi container field '" ++ field.name ++
+                        "zdi container field '" ++ field_name ++
                             "' must not store std.mem.Allocator; request it as an init parameter",
                     );
                 }
 
                 const container = &registry.containers[container_index];
-                if (comptime hasDecl(field.type, "init")) {
-                    validateInit(field.type, componentPath(container_type, field.name));
+                if (comptime hasDecl(Field, "init")) {
+                    validateInit(Field, componentPath(container_type, field_name));
                     const args = createArgs(
-                        initArgsType(field.type),
+                        initArgsType(Field),
                         registry,
                         container_types,
-                        componentPath(container_type, field.name),
+                        componentPath(container_type, field_name),
                         config,
                     );
-                    const value = @call(.auto, @field(field.type, "init"), args);
+                    const value = @call(.auto, @field(Field, "init"), args);
                     switch (@typeInfo(@TypeOf(value))) {
-                        .error_union => @field(container, field.name) = try value,
-                        else => @field(container, field.name) = value,
+                        .error_union => @field(container, field_name) = try value,
+                        else => @field(container, field_name) = value,
                     }
                 } else {
-                    @field(container, field.name) = createInstance(
-                        field,
+                    @field(container, field_name) = createInstance(
+                        Field,
+                        attributes.default_value_ptr,
                         registry,
                         container_types,
-                        componentPath(container_type, field.name),
+                        componentPath(container_type, field_name),
                         config,
                     );
                 }
-                observeInit(config, container, field.name);
+                observeInit(config, container, field_name);
                 return;
             }
             component_index += 1;
@@ -117,17 +118,14 @@ fn initializeComponent(
 }
 
 fn createInstance(
-    comptime container_field: anytype,
+    comptime component_type: type,
+    comptime default_value_ptr: ?*const anyopaque,
     registry: anytype,
     comptime container_types: anytype,
     comptime consumer_name: []const u8,
     config: anytype,
-) container_field.type {
-    const component_type = container_field.type;
-
-    if (container_field.default_value_ptr) |default_value_ptr| {
-        return readDefault(component_type, default_value_ptr);
-    }
+) component_type {
+    if (default_value_ptr) |pointer| return readDefault(component_type, pointer);
     if (component_type == void) return {};
     if (@typeInfo(component_type) != .@"struct") {
         @compileError(
@@ -137,16 +135,17 @@ fn createInstance(
     }
 
     var result: component_type = undefined;
-    inline for (@typeInfo(component_type).@"struct".fields) |field| {
-        if (field.default_value_ptr) |default_value_ptr| {
-            @field(result, field.name) = readDefault(field.type, default_value_ptr);
+    const fields = @typeInfo(component_type).@"struct";
+    inline for (fields.field_names, fields.field_types, fields.field_attrs) |field_name, Field, attributes| {
+        if (attributes.default_value_ptr) |pointer| {
+            @field(result, field_name) = readDefault(Field, pointer);
         } else {
-            const field_name = std.fmt.comptimePrint("{s}.{s}", .{ consumer_name, field.name });
-            @field(result, field.name) = resolve(
+            const dependency_name = std.fmt.comptimePrint("{s}.{s}", .{ consumer_name, field_name });
+            @field(result, field_name) = resolve(
                 registry,
-                field.type,
+                Field,
                 container_types,
-                field_name,
+                dependency_name,
                 config,
             );
         }
@@ -175,10 +174,10 @@ fn createArgs(
 
     switch (args_info) {
         .@"struct" => |struct_info| {
-            inline for (struct_info.fields) |field| {
-                @field(result, field.name) = resolve(
+            inline for (struct_info.field_names, struct_info.field_types) |field_name, Field| {
+                @field(result, field_name) = resolve(
                     registry,
-                    field.type,
+                    Field,
                     container_types,
                     consumer_name,
                     config,
@@ -202,11 +201,11 @@ fn resolve(
 
     if (comptime @hasField(@TypeOf(config), "externals")) {
         const externals = config.externals;
-        const external_fields = @typeInfo(@TypeOf(externals)).@"struct".fields;
+        const external_fields = @typeInfo(@TypeOf(externals)).@"struct";
         comptime var external_match: ?usize = null;
 
-        inline for (external_fields, 0..) |field, field_index| {
-            if (field.type == dependency_type) {
+        inline for (external_fields.field_types, 0..) |Field, field_index| {
+            if (Field == dependency_type) {
                 if (external_match != null) {
                     @compileError(
                         "zdi external dependency '" ++ @typeName(dependency_type) ++
@@ -217,7 +216,7 @@ fn resolve(
             }
         }
         if (external_match) |field_index| {
-            return @field(externals, external_fields[field_index].name);
+            return @field(externals, external_fields.field_names[field_index]);
         }
     }
 
@@ -248,9 +247,10 @@ fn componentPointer(
     comptime component_type: type,
 ) *component_type {
     inline for (container_types, 0..) |container_type, container_index| {
-        inline for (@typeInfo(container_type).@"struct".fields) |field| {
-            if (field.type == component_type) {
-                return &@field(registry.containers[container_index], field.name);
+        const fields = @typeInfo(container_type).@"struct";
+        inline for (fields.field_names, fields.field_types) |field_name, Field| {
+            if (Field == component_type) {
+                return &@field(registry.containers[container_index], field_name);
             }
         }
     }
@@ -260,7 +260,7 @@ fn componentPointer(
 fn initializationOrder(comptime container_types: anytype) [componentCount(container_types)]usize {
     const count = componentCount(container_types);
     var order: [count]usize = undefined;
-    var initialized: [count]bool = .{false} ** count;
+    var initialized: [count]bool = @splat(false);
 
     for (0..count) |init_index| {
         var selected: ?usize = null;
@@ -287,15 +287,16 @@ fn dependenciesReady(
 ) bool {
     comptime var component_index: usize = 0;
     inline for (container_types) |container_type| {
-        inline for (@typeInfo(container_type).@"struct".fields) |component| {
+        const fields = @typeInfo(container_type).@"struct";
+        inline for (fields.field_names, fields.field_types, fields.field_attrs) |field_name, Component, attributes| {
             if (component_index == target_index) {
-                if (component.default_value_ptr != null or component.type == void) return true;
+                if (attributes.default_value_ptr != null or Component == void) return true;
 
-                if (hasDecl(component.type, "init")) {
-                    validateInit(component.type, componentPath(container_type, component.name));
-                    const function = @typeInfo(@TypeOf(@field(component.type, "init"))).@"fn";
-                    for (function.params) |parameter| {
-                        const dependency_type = parameter.type orelse return false;
+                if (hasDecl(Component, "init")) {
+                    validateInit(Component, componentPath(container_type, field_name));
+                    const function = @typeInfo(@TypeOf(@field(Component, "init"))).@"fn";
+                    for (function.param_types) |Parameter| {
+                        const dependency_type = Parameter orelse return false;
                         if (componentDependencyIndex(container_types, dependency_type)) |dependency_index| {
                             if (!initialized[dependency_index]) return false;
                         }
@@ -303,11 +304,12 @@ fn dependenciesReady(
                     return true;
                 }
 
-                const component_info = @typeInfo(component.type);
+                const component_info = @typeInfo(Component);
                 if (component_info != .@"struct") return true;
-                for (component_info.@"struct".fields) |field| {
-                    if (field.default_value_ptr != null) continue;
-                    if (componentDependencyIndex(container_types, field.type)) |dependency_index| {
+                const component_fields = component_info.@"struct";
+                for (component_fields.field_types, component_fields.field_attrs) |Field, field_attributes| {
+                    if (field_attributes.default_value_ptr != null) continue;
+                    if (componentDependencyIndex(container_types, Field)) |dependency_index| {
                         if (!initialized[dependency_index]) return false;
                     }
                 }
@@ -326,8 +328,8 @@ fn componentDependencyIndex(comptime container_types: anytype, comptime dependen
 
     comptime var component_index: usize = 0;
     inline for (container_types) |container_type| {
-        inline for (@typeInfo(container_type).@"struct".fields) |field| {
-            if (field.type == dependency_info.pointer.child) return component_index;
+        inline for (@typeInfo(container_type).@"struct".field_types) |Field| {
+            if (Field == dependency_info.pointer.child) return component_index;
             component_index += 1;
         }
     }
@@ -338,9 +340,9 @@ fn dependencyCycle(comptime container_types: anytype, initialized: anytype) nore
     comptime var message: []const u8 = "zdi dependency cycle between fields";
     comptime var component_index: usize = 0;
     inline for (container_types) |container_type| {
-        inline for (@typeInfo(container_type).@"struct".fields) |field| {
+        inline for (@typeInfo(container_type).@"struct".field_names) |field_name| {
             if (!initialized[component_index]) {
-                message = message ++ " '" ++ componentPath(container_type, field.name) ++ "'";
+                message = message ++ " '" ++ componentPath(container_type, field_name) ++ "'";
             }
             component_index += 1;
         }
@@ -372,11 +374,12 @@ fn internalDeinit(
 fn deinitComponent(registry: anytype, comptime container_types: anytype, comptime target_index: usize) void {
     comptime var component_index: usize = 0;
     inline for (container_types, 0..) |container_type, container_index| {
-        inline for (@typeInfo(container_type).@"struct".fields) |field| {
+        const fields = @typeInfo(container_type).@"struct";
+        inline for (fields.field_names, fields.field_types) |field_name, Field| {
             if (component_index == target_index) {
-                if (comptime hasDecl(field.type, "deinit")) {
-                    const component = &@field(registry.containers[container_index], field.name);
-                    @call(.auto, @field(field.type, "deinit"), .{component});
+                if (comptime hasDecl(Field, "deinit")) {
+                    const component = &@field(registry.containers[container_index], field_name);
+                    @call(.auto, @field(Field, "deinit"), .{component});
                 }
                 return;
             }
@@ -413,7 +416,7 @@ fn validatedContainerTypes(comptime container_types: anytype) [container_types.l
 fn componentCount(comptime container_types: anytype) usize {
     var count = 0;
     inline for (container_types) |container_type| {
-        count += @typeInfo(container_type).@"struct".fields.len;
+        count += @typeInfo(container_type).@"struct".field_names.len;
     }
     return count;
 }
@@ -426,11 +429,11 @@ fn validateConfig(config: anytype) void {
     const config_info = @typeInfo(@TypeOf(config));
     if (config_info != .@"struct") @compileError("zdi config must be a struct");
 
-    inline for (config_info.@"struct".fields) |field| {
-        if (comptime !std.mem.eql(u8, field.name, "externals") and
-            !std.mem.eql(u8, field.name, "observer"))
+    inline for (config_info.@"struct".field_names) |field_name| {
+        if (comptime !std.mem.eql(u8, field_name, "externals") and
+            !std.mem.eql(u8, field_name, "observer"))
         {
-            @compileError("zdi config field '" ++ field.name ++ "' is not supported");
+            @compileError("zdi config field '" ++ field_name ++ "' is not supported");
         }
     }
     if (comptime @hasField(@TypeOf(config), "externals")) validateExternals(@TypeOf(config.externals));
@@ -452,11 +455,11 @@ fn validateExternals(comptime externals_type: type) void {
         @compileError("zdi config externals must be a tuple or struct");
     }
 
-    const fields = externals_info.@"struct".fields;
-    inline for (fields, 0..) |field, field_index| {
-        inline for (fields, 0..) |other, other_index| {
-            if (other_index > field_index and field.type == other.type) {
-                @compileError("zdi external type '" ++ @typeName(field.type) ++ "' is duplicated");
+    const field_types = externals_info.@"struct".field_types;
+    inline for (field_types, 0..) |Field, field_index| {
+        inline for (field_types, 0..) |Other, other_index| {
+            if (other_index > field_index and Field == Other) {
+                @compileError("zdi external type '" ++ @typeName(Field) ++ "' is duplicated");
             }
         }
     }
@@ -465,20 +468,20 @@ fn validateExternals(comptime externals_type: type) void {
 fn validateComponents(comptime container_types: anytype) void {
     _ = validatedContainerTypes(container_types);
     inline for (container_types) |container_type| {
-        inline for (@typeInfo(container_type).@"struct".fields) |field| {
-            if (comptime hasDecl(field.type, "deinit")) validateDeinit(field.type);
+        inline for (@typeInfo(container_type).@"struct".field_types) |Field| {
+            if (comptime hasDecl(Field, "deinit")) validateDeinit(Field);
         }
     }
 
     comptime var left_index: usize = 0;
     inline for (container_types) |container_type| {
-        inline for (@typeInfo(container_type).@"struct".fields) |field| {
+        inline for (@typeInfo(container_type).@"struct".field_types) |Field| {
             comptime var right_index: usize = 0;
             inline for (container_types) |other_container_type| {
-                inline for (@typeInfo(other_container_type).@"struct".fields) |other_field| {
-                    if (right_index > left_index and field.type == other_field.type) {
+                inline for (@typeInfo(other_container_type).@"struct".field_types) |OtherField| {
+                    if (right_index > left_index and Field == OtherField) {
                         @compileError(
-                            "zdi component type '" ++ @typeName(field.type) ++ "' is duplicated",
+                            "zdi component type '" ++ @typeName(Field) ++ "' is duplicated",
                         );
                     }
                     right_index += 1;
@@ -491,7 +494,7 @@ fn validateComponents(comptime container_types: anytype) void {
 
 fn validateInit(comptime field_type: type, comptime field_name: []const u8) void {
     const function = @typeInfo(@TypeOf(@field(field_type, "init"))).@"fn";
-    if (function.is_generic or function.is_var_args) {
+    if (function.is_generic or function.attrs.varargs) {
         @compileError("zdi init for field '" ++ field_name ++ "' cannot be generic or variadic");
     }
     const return_type = function.return_type orelse @compileError(
@@ -517,8 +520,8 @@ fn validateDeinit(comptime field_type: type) void {
     if (function_info != .@"fn") @compileError(expected_message);
 
     const function = function_info.@"fn";
-    if (function.is_generic or function.is_var_args or function.params.len != 1 or
-        function.params[0].type != *field_type or function.return_type != void)
+    if (function.is_generic or function.attrs.varargs or function.param_types.len != 1 or
+        function.param_types[0] != *field_type or function.return_type != void)
     {
         @compileError(expected_message);
     }

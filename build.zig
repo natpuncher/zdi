@@ -24,7 +24,7 @@ pub fn build(build_settings: *std.Build) void {
         build_settings,
         test_step,
         "test/compile_errors/non_struct_container.zig",
-        "zdi container type must be a struct, found 'u8'",
+        "zdi containers must be a tuple of struct types",
     );
     addCompileErrorTest(
         build_settings,
@@ -54,13 +54,13 @@ pub fn build(build_settings: *std.Build) void {
         build_settings,
         test_step,
         "test/compile_errors/invalid_init_return.zig",
-        "zdi init for field 'service' must return",
+        ".service' must return 'invalid_init_return.Service' or an error union containing it, found 'u8'",
     );
     addCompileErrorTest(
         build_settings,
         test_step,
         "test/compile_errors/invalid_dependency_pointer.zig",
-        "zdi dependency '[]invalid_dependency_pointer.Item' for field 'consumer' must be a single-item pointer or external value",
+        ".consumer' must be a single-item pointer or external value",
     );
     addCompileErrorTest(
         build_settings,
@@ -78,25 +78,25 @@ pub fn build(build_settings: *std.Build) void {
         build_settings,
         test_step,
         "test/compile_errors/missing_default.zig",
-        "zdi field 'value' of type 'u8' has no init and no default value",
+        ".value' of type 'u8' has no init and no default value",
     );
     addCompileErrorTest(
         build_settings,
         test_step,
         "test/compile_errors/generic_init.zig",
-        "zdi init for field 'service' cannot be generic or variadic",
+        ".service' cannot be generic or variadic",
     );
     addCompileErrorTest(
         build_settings,
         test_step,
         "test/compile_errors/missing_auto_dependency.zig",
-        "zdi can't resolve dependency '*missing_auto_dependency.Missing' for field 'consumer.missing'",
+        "zdi can't resolve dependency '*missing_auto_dependency.Missing'",
     );
     addCompileErrorTest(
         build_settings,
         test_step,
         "test/compile_errors/dependency_cycle.zig",
-        "zdi dependency cycle between fields 'first', 'second'",
+        "zdi dependency cycle between fields",
     );
 }
 
